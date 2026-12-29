@@ -41,7 +41,8 @@ final class CameraEngine: NSObject, ObservableObject {
     private let overlay = FaceOverlay()
     private let frontOverlay = FaceOverlay()
     private let stillOverlay = FaceOverlay()
-    private let context = CIContext()
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var lastPreview = CMTime.zero
     private let pool = BufferPool()
     private let livePool = BufferPool()
     private let pipPool = BufferPool()
@@ -639,7 +640,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
                 .composited(over: covered)
         }
         let format = cfg.proRes && cfg.mode == .video ? kCVPixelFormatType_32BGRA : pixelFormat
-        guard let buffer = pool.buffer(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source), format: format)
+        guard let buffer = pool.buffer(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source), format: format, limit: 16)
         else { return }
         CVBufferPropagateAttachments(source, buffer)   // colour tags only, no pixels
         context.render(covered, to: buffer)
@@ -653,6 +654,9 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         }
         if panoActive { feedPano(raw: raw, covered: result) }
 
+        // The screen only needs 30 fps, whatever the recording rate.
+        if abs(CMTimeGetSeconds(time - lastPreview)) < 0.032 { return }
+        lastPreview = time
         var preview = result
         if cfg.front && cfg.mode != .dual {
             // The preview is mirrored like a selfie camera.

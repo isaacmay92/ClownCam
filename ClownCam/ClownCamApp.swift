@@ -14,6 +14,8 @@ final class PreviewView: MTKView, MTKViewDelegate {
     private lazy var commands = gpu.makeCommandQueue()!
     private lazy var ci = CIContext(mtlDevice: gpu)
     private var image: CIImage?
+    private let pendingLock = NSLock()
+    private var pending = false
     private var imageFrame = CGRect.zero
     var onTap: ((CGPoint, Bool) -> Void)?
 
@@ -30,7 +32,15 @@ final class PreviewView: MTKView, MTKViewDelegate {
     required init(coder: NSCoder) { fatalError() }
 
     func show(_ next: CIImage) {
-        DispatchQueue.main.async { self.image = next; self.draw() }
+        // Never queue up frames behind a busy screen.
+        pendingLock.lock(); defer { pendingLock.unlock() }
+        if pending { return }
+        pending = true
+        DispatchQueue.main.async {
+            self.image = next
+            self.draw()
+            self.pendingLock.lock(); self.pending = false; self.pendingLock.unlock()
+        }
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

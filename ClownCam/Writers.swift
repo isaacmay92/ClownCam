@@ -10,7 +10,8 @@ final class BufferPool {
     private var pool: CVPixelBufferPool?
     private var key = ""
 
-    func buffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+    /// `limit` caps the buffers in use; beyond it the frame is dropped rather than using more memory.
+    func buffer(width: Int, height: Int, format: OSType, limit: Int = 0) -> CVPixelBuffer? {
         let k = "\(width)x\(height)-\(format)"
         if k != key {
             key = k
@@ -25,7 +26,8 @@ final class BufferPool {
         }
         guard let pool else { return nil }
         var out: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
+        let aux: [String: Any] = limit > 0 ? [kCVPixelBufferPoolAllocationThresholdKey as String: limit] : [:]
+        CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, aux as CFDictionary, &out)
         return out
     }
 }

@@ -16,7 +16,28 @@ final class FaceOverlay {
     private var held: [(rect: CGRect, ttl: Int)] = []
     private var counter = 0
 
-    func reset() { held = []; counter = 0 }
+    private let lock = NSLock()
+    private let detectQueue = DispatchQueue(label: "clowncam.faces", qos: .userInteractive)
+    private var inFlight = false
+    private var failed = false
+    private var generation = 0
+    private var lastResult = 0
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        held = []; counter = 0; lastResult = 0; failed = false; generation += 1
+    }
+
+    /// Call with `lock` held.
+    private func merge(_ found: [CGRect], hold: Int, elapsed: Int) {
+        var next = found.map { (rect: $0, ttl: hold) }
+        for old in held where old.ttl > 0 {
+            if !found.contains(where: { $0.intersects(old.rect) }) {
+                next.append((rect: old.rect, ttl: old.ttl - elapsed))
+            }
+        }
+        held = next
+    }
 
     private func detect(_ image: CIImage) -> [CGRect]? {
         let request = VNDetectFaceRectanglesRequest()
@@ -30,21 +51,44 @@ final class FaceOverlay {
         }
     }
 
-    /// Video frames. `every` skips detection at high frame rates; lost faces stay covered for a while.
+    /// Video frames. With `every` above 1 (high frame rates) detection runs beside recording so it
+    /// does not stall frames, and boxes are padded to allow for movement. Lost faces stay covered.
     /// Returns nil if detection failed, so the caller drops the frame instead of saving it uncovered.
     func process(_ image: CIImage, every: Int, hold: Int) -> CIImage? {
+        lock.lock()
         counter += 1
-        if counter % max(every, 1) == 0 || counter == 1 {
-            guard let found = detect(image) else { return nil }
-            var next = found.map { (rect: $0, ttl: hold) }
-            for old in held where old.ttl > 0 {
-                if !found.contains(where: { $0.intersects(old.rect) }) {
-                    next.append((rect: old.rect, ttl: old.ttl - max(every, 1)))
+        let now = counter, current = generation
+        let first = now == 1
+        let due = !first && every > 1 && !inFlight && now - lastResult >= every
+        if due { inFlight = true }
+        lock.unlock()
+
+        if first || every <= 1 {
+            guard let found = detect(image) else { if first { reset() }; return nil }
+            lock.lock()
+            merge(found, hold: hold, elapsed: 1)
+            lastResult = now
+            lock.unlock()
+        } else if due {
+            detectQueue.async {
+                let found = self.detect(image)
+                self.lock.lock(); defer { self.lock.unlock() }
+                self.inFlight = false
+                guard current == self.generation else { return }
+                self.failed = found == nil
+                if let found {
+                    self.merge(found, hold: hold, elapsed: now - self.lastResult)
+                    self.lastResult = now
                 }
             }
-            held = next
         }
-        return draw(held.map { $0.rect }, on: image)
+
+        lock.lock()
+        let pad: CGFloat = every > 1 ? -0.1 : 0
+        let boxes = held.map { $0.rect.insetBy(dx: $0.rect.width * pad, dy: $0.rect.height * pad) }
+        let broken = failed
+        lock.unlock()
+        return broken ? nil : draw(boxes, on: image)
     }
 
     /// Stills: detect on the full-resolution picture itself.
