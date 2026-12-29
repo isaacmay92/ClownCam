@@ -23,13 +23,18 @@ final class CameraEngine: NSObject, ObservableObject {
     var onFrame: ((CIImage) -> Void)?
 
     private var cfg = Settings()
-    private var session = AVCaptureSession()
+    // Both sessions live as long as the app. Releasing one while its outputs had moved
+    // to another made AVFoundation abort on launch.
+    private let singleSession = AVCaptureSession()
+    private lazy var multiSession = AVCaptureMultiCamSession()
+    private lazy var session: AVCaptureSession = singleSession
+    private var configured = false
     private var device: AVCaptureDevice?
     private var frontDevice: AVCaptureDevice?
-    private let videoOut = AVCaptureVideoDataOutput()
-    private let frontOut = AVCaptureVideoDataOutput()
-    private let audioOut = AVCaptureAudioDataOutput()
-    private let photoOut = AVCapturePhotoOutput()
+    private var videoOut = AVCaptureVideoDataOutput()
+    private var frontOut = AVCaptureVideoDataOutput()
+    private var audioOut = AVCaptureAudioDataOutput()
+    private var photoOut = AVCapturePhotoOutput()
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationWatch: NSKeyValueObservation?
 
@@ -67,7 +72,11 @@ final class CameraEngine: NSObject, ObservableObject {
         AVCaptureDevice.requestAccess(for: .video) { ok in
             guard ok else { self.say("Allow camera access in Settings"); return }
             AVCaptureDevice.requestAccess(for: .audio) { _ in
-                self.queue.async { self.configure() }
+                self.queue.async {
+                    // start() runs again when the permission prompts close.
+                    if !self.configured { self.configure() }
+                    else if !self.session.isRunning { self.session.startRunning() }
+                }
             }
         }
     }
@@ -124,13 +133,22 @@ final class CameraEngine: NSObject, ObservableObject {
 
     private func configure() {
         session.stopRunning()
-        for i in session.inputs { session.removeInput(i) }
+        session.beginConfiguration()
+        session.controls.forEach { session.removeControl($0) }
         for o in session.outputs { session.removeOutput(o) }
+        for i in session.inputs { session.removeInput(i) }
+        session.commitConfiguration()
+        // Fresh outputs each time, so none is ever shared between sessions.
+        videoOut = AVCaptureVideoDataOutput()
+        frontOut = AVCaptureVideoDataOutput()
+        audioOut = AVCaptureAudioDataOutput()
+        photoOut = AVCapturePhotoOutput()
+        configured = true
         overlay.reset(); frontOverlay.reset()
         liveRing = []; livePending = nil; frontImage = nil; panoActive = false
 
         if cfg.mode == .dual { configureDual(); return }
-        session = AVCaptureSession()
+        session = singleSession
 
         var spec: VideoSpec?
         if cfg.mode == .video { spec = cfg.videoSpec }
@@ -193,7 +211,7 @@ final class CameraEngine: NSObject, ObservableObject {
               let back = camera(front: false, virtual: false), let front = camera(front: true, virtual: false) else {
             say("Dual capture is not supported on this iPhone"); return
         }
-        let multi = AVCaptureMultiCamSession()
+        let multi = multiSession
         session = multi
         device = back; frontDevice = front
         multi.beginConfiguration()
