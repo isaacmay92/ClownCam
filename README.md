@@ -1,0 +1,29 @@
+# ClownCam
+
+## Build
+1. `Clown.png` is already in the `ClownCam` folder. Replace it there to change the artwork.
+2. Open `ClownCam.xcodeproj` in Xcode 26 or later.
+3. Target > Signing & Capabilities: choose your Team and change the bundle identifier to something unique.
+4. Plug in your iPhone (iOS 26+), turn on Developer Mode, press Run. The camera does not work in the Simulator.
+
+## Clown.png
+Use a square-ish PNG that is solid where a face would be. Transparent areas in the middle will show the face.
+
+## Not yet tested
+This code has not been compiled or run on a device. Expect to fix some build errors.
+
+## Check before relying on it
+- Faces in profile, in low light, at a distance, partly covered, moving fast, or in mirrors and posters.
+- A face can be uncovered for the first few frames before it is detected, and at high frame rates.
+- Voices and surroundings are not hidden.
+
+## Left out
+Portrait, Cinematic, ProRAW/DNG (by request). Spatial photo/video, Apple Log, burst, QuickTake,
+Lock Screen launch, and the level indicator are not built yet.
+
+## Differences from Apple's Camera
+- Styles, Night, Pano and Time-lapse are this app's own versions.
+- Night saves at preview resolution. Live Photos have no sound.
+- ProRes is encoded from 8-bit frames.
+- Slo-mo saves a high-frame-rate file; check how Photos plays it.
+- Dual records 1080p at 30 fps, portrait orientation.

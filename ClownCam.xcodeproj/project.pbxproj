@@ -1,0 +1,41 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A10000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ClownCam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = ClownCam; sourceTree = "<group>"; };
+		A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000002, A10000000000000000000004); sourceTree = "<group>"; };
+		A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000001); name = Products; sourceTree = "<group>"; };
+		A10000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000007 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000008 = {isa = PBXNativeTarget; name = ClownCam; productName = ClownCam; productReference = A10000000000000000000001; productType = "com.apple.product-type.application"; buildConfigurationList = A1000000000000000000000B; buildPhases = (A10000000000000000000005, A10000000000000000000007, A10000000000000000000006); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (A10000000000000000000002); };
+		A10000000000000000000009 = {isa = PBXProject; mainGroup = A10000000000000000000003; productRefGroup = A10000000000000000000004; targets = (A10000000000000000000008); buildConfigurationList = A1000000000000000000000C; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, Base); projectDirPath = ""; projectRoot = ""; };
+		A1000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000D); defaultConfigurationName = Debug; };
+		A1000000000000000000000C = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000000E); defaultConfigurationName = Debug; };
+		A1000000000000000000000D = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+			CODE_SIGN_STYLE = Automatic;
+			CURRENT_PROJECT_VERSION = 1;
+			MARKETING_VERSION = 1.0;
+			GENERATE_INFOPLIST_FILE = YES;
+			INFOPLIST_KEY_NSCameraUsageDescription = "Takes photos and video with faces covered.";
+			INFOPLIST_KEY_NSMicrophoneUsageDescription = "Records sound for video.";
+			INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Saves covered photos and videos.";
+			INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Adds location to captures if you turn it on.";
+			INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+			INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+			PRODUCT_BUNDLE_IDENTIFIER = com.example.clowncam;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			TARGETED_DEVICE_FAMILY = 1;
+			SWIFT_VERSION = 5.0;
+		}; };
+		A1000000000000000000000E = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+			SDKROOT = iphoneos;
+			IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+		}; };
+	};
+	rootObject = A10000000000000000000009;
+}
