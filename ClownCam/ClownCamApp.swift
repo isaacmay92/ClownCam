@@ -91,7 +91,7 @@ struct ContentView: View {
     @State private var grid = false
     @State private var coverItem: PhotosPickerItem?
     @State private var coverThumb = Cover.thumbnail
-    @State private var coverIsCustom = Cover.isCustom
+    @State private var coverBuiltIn = Cover.current
     @State private var coverError = false
     @State private var pinchStart: CGFloat?
 
@@ -242,7 +242,7 @@ struct ContentView: View {
 
     private func refreshCover() {
         coverThumb = Cover.thumbnail
-        coverIsCustom = Cover.isCustom
+        coverBuiltIn = Cover.current
     }
 
     private var coverSection: some View {
@@ -251,14 +251,20 @@ struct ContentView: View {
                 Image(uiImage: coverThumb).resizable().scaledToFit()
                     .frame(maxWidth: .infinity).frame(height: 120)
             }
-            PhotosPicker("Choose cover image", selection: $coverItem, matching: .images)
-            if coverIsCustom {
-                Button("Use default clown") {
-                    Cover.useDefault()
+            ForEach(Cover.BuiltIn.allCases, id: \.self) { item in
+                Button {
+                    Cover.use(item)
                     coverError = false
                     refreshCover()
+                } label: {
+                    HStack {
+                        Text(item.rawValue)
+                        Spacer()
+                        if coverBuiltIn == item { Image(systemName: "checkmark") }
+                    }
                 }
             }
+            PhotosPicker("Choose from Photos", selection: $coverItem, matching: .images)
             if coverError { Text("That image could not be used. The cover was not changed.").foregroundStyle(.red) }
         } header: {
             Text("Face cover")

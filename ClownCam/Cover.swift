@@ -2,13 +2,23 @@ import CoreImage
 import ImageIO
 import UIKit
 
-/// The picture drawn over faces: the user's own if they chose one, otherwise Clown.png.
+/// The picture drawn over faces: the user's own if they chose one, otherwise a built-in one.
 enum Cover {
     private static let lock = NSLock()
-    private static let builtIn: CIImage? = {
-        guard let url = Bundle.main.url(forResource: "Clown", withExtension: "png") else { return nil }
-        return CIImage(contentsOf: url)
+    /// Built-in covers. The raw value is the PNG's name; the first is the default.
+    enum BuiltIn: String, CaseIterable { case smiley = "Smiley", clown = "Clown" }
+
+    private static let art: [BuiltIn: CIImage] = {
+        var found: [BuiltIn: CIImage] = [:]
+        for item in BuiltIn.allCases {
+            if let url = Bundle.main.url(forResource: item.rawValue, withExtension: "png") {
+                found[item] = CIImage(contentsOf: url)
+            }
+        }
+        return found
     }()
+    private static let key = "builtInCover"
+    private static var chosen = BuiltIn(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .smiley
     private static var custom: CIImage? = (try? Data(contentsOf: file)).flatMap { CIImage(data: $0) }
 
     private static var file: URL {
@@ -18,16 +28,18 @@ enum Cover {
     /// Read from the camera and detection queues, changed from Settings.
     static var image: CIImage? {
         lock.lock(); defer { lock.unlock() }
-        return custom ?? builtIn
+        return custom ?? art[chosen]
     }
 
-    static var isCustom: Bool {
+    /// The built-in cover in use, or nil when the user's own picture is.
+    static var current: BuiltIn? {
         lock.lock(); defer { lock.unlock() }
-        return custom != nil
+        return custom == nil ? chosen : nil
     }
 
     static var thumbnail: UIImage? {
-        isCustom ? UIImage(contentsOfFile: file.path) : UIImage(named: "Clown.png")
+        if let current { return UIImage(named: current.rawValue + ".png") }
+        return UIImage(contentsOfFile: file.path)
     }
 
     /// Saves and starts using a new cover. Returns false, keeping the current one, if it can't be used.
@@ -41,9 +53,10 @@ enum Cover {
         return true
     }
 
-    static func useDefault() {
+    static func use(_ item: BuiltIn) {
         try? FileManager.default.removeItem(at: file)
-        lock.lock(); custom = nil; lock.unlock()
+        UserDefaults.standard.set(item.rawValue, forKey: key)
+        lock.lock(); custom = nil; chosen = item; lock.unlock()
     }
 
     /// Shrinks the picture, trims empty edges, and blacks out see-through areas over the face.
