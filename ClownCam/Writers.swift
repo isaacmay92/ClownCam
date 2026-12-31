@@ -34,25 +34,21 @@ final class BufferPool {
 
 /// Writes composited frames to a temporary movie. Original camera frames never reach this class.
 final class MovieRecorder {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+    let url: URL
     private let writer: AVAssetWriter
     private let video: AVAssetWriterInput
     private var audio: AVAssetWriterInput?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private var started = false
 
-    init(width: Int, height: Int, codec: AVVideoCodecType, hdr: Bool, withAudio: Bool,
+    init(width: Int, height: Int, withAudio: Bool,
          metadata: [AVMetadataItem] = [], stillTime: CMTime? = nil) throws {
-        writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height]
-        if hdr {
-            settings[AVVideoColorPropertiesKey] = [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020
-            ]
-            settings[AVVideoCompressionPropertiesKey] = [AVVideoProfileLevelKey: "HEVC_Main10_AutoLevel"]
-        }
+        // Videos are always MP4. Apple only accepts QuickTime for the moving half of a Live Photo.
+        let live = stillTime != nil
+        url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + (live ? ".mov" : ".mp4"))
+        writer = try AVAssetWriter(outputURL: url, fileType: live ? .mov : .mp4)
+        let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: width, AVVideoHeightKey: height]
         video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         video.expectsMediaDataInRealTime = true
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
@@ -120,11 +116,11 @@ final class MovieRecorder {
 }
 
 enum Library {
-    static func encode(_ image: CIImage, context: CIContext, highEfficiency: Bool, liveID: String? = nil) -> Data? {
+    static func encode(_ image: CIImage, context: CIContext, liveID: String? = nil) -> Data? {
         let space = CGColorSpace(name: CGColorSpace.displayP3)!
         guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: space) else { return nil }
         let data = NSMutableData()
-        let type = (highEfficiency ? UTType.heic : UTType.jpeg).identifier as CFString
+        let type = UTType.heic.identifier as CFString
         guard let dest = CGImageDestinationCreateWithData(data, type, 1, nil) else { return nil }
         var props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.92]
         if let liveID { props[kCGImagePropertyMakerAppleDictionary] = ["17": liveID] }

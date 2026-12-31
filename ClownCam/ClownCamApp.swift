@@ -148,24 +148,6 @@ struct ContentView: View {
                 engine.update { $0.flash = next }
             } label: { Label(engine.settings.flash.rawValue, systemImage: "bolt.fill") }
             Spacer()
-            if engine.settings.mode == .video {
-                Menu(engine.settings.videoSpec.label) {
-                    ForEach(engine.videoSpecs) { s in Button(s.label) { engine.update { $0.videoSpec = s } } }
-                }
-            }
-            if engine.settings.mode == .slomo {
-                Menu(engine.settings.slomoSpec.label) {
-                    ForEach(engine.slomoSpecs) { s in Button(s.label) { engine.update { $0.slomoSpec = s } } }
-                }
-            }
-            if engine.settings.mode == .photo {
-                Menu("\(engine.settings.megapixels) MP") {
-                    ForEach(engine.megapixelChoices, id: \.self) { mp in
-                        Button("\(mp) MP") { engine.update { $0.megapixels = mp } }
-                    }
-                }
-            }
-            Spacer()
             Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
         }
         .padding(.horizontal)
@@ -291,8 +273,6 @@ struct ContentView: View {
                     Toggle("Night mode (Beta)", isOn: bind(\.night))
                 }
                 Section("Video") {
-                    Toggle("HDR video (Beta)", isOn: bind(\.hdrVideo))
-                    Toggle("Apple ProRes (Beta)", isOn: bind(\.proRes))
                     Toggle("Action mode (Beta)", isOn: bind(\.actionMode))
                 }
                 Section("Camera") {
@@ -303,7 +283,6 @@ struct ContentView: View {
                         Text(String(format: "Exposure %+.1f", engine.settings.exposure))
                         Slider(value: bind(\.exposure), in: -2...2, step: 0.1)
                     }
-                    Toggle("High Efficiency (HEIF / HEVC)", isOn: bind(\.highEfficiency))
                     Toggle("Mirror Front Camera photos", isOn: bind(\.mirrorFront))
                     Toggle("Save location", isOn: bind(\.saveLocation))
                     Toggle("Grid", isOn: $grid)

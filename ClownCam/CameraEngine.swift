@@ -14,9 +14,6 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var message = ""
     @Published var zoomLabels: [CGFloat] = [1]
     @Published var zoom: CGFloat = 1
-    @Published var videoSpecs: [VideoSpec] = []
-    @Published var slomoSpecs: [VideoSpec] = []
-    @Published var megapixelChoices: [Int] = [12]
     @Published var locked = false
 
     let queue = DispatchQueue(label: "clowncam.camera")
@@ -103,8 +100,7 @@ final class CameraEngine: NSObject, ObservableObject {
         queue.async {
             let old = self.cfg
             self.cfg = next
-            let rebuild = old.mode != next.mode || old.front != next.front || old.videoSpec != next.videoSpec
-                || old.slomoSpec != next.slomoSpec || old.hdrVideo != next.hdrVideo || old.proRes != next.proRes
+            let rebuild = old.mode != next.mode || old.front != next.front
                 || old.actionMode != next.actionMode
             if rebuild { self.configure() } else { self.applyExposure() }
         }
@@ -118,11 +114,8 @@ final class CameraEngine: NSObject, ObservableObject {
                                                 position: front ? .front : .back).devices.first
     }
 
-    private var pixelFormat: OSType {
-        cfg.hdrVideo && (cfg.mode == .video) && !cfg.proRes
-            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-    }
+    private let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    private var spec: VideoSpec?       // nil in Photo and Pano
 
     private func format(_ d: AVCaptureDevice, _ spec: VideoSpec, subtype: OSType) -> AVCaptureDevice.Format? {
         d.formats.first { f in
@@ -149,19 +142,28 @@ final class CameraEngine: NSObject, ObservableObject {
         overlay.reset(); frontOverlay.reset()
         liveRing = []; livePending = nil; frontImage = nil; panoActive = false
 
+        spec = nil
         if cfg.mode == .dual { configureDual(); return }
         session = singleSession
 
-        var spec: VideoSpec?
-        if cfg.mode == .video { spec = cfg.videoSpec }
-        if cfg.mode == .slomo { spec = cfg.slomoSpec }
-        if cfg.mode == .timeLapse { spec = .standard }
-
-        // Prefer the multi-lens camera, fall back to the wide lens for formats it lacks.
-        var chosen = camera(front: cfg.front, virtual: true)
-        if let s = spec, let d = chosen, format(d, s, subtype: pixelFormat) == nil {
-            chosen = camera(front: cfg.front, virtual: false)
+        // The multi-lens camera is preferred; the wide lens is used for formats it lacks.
+        let virtual = camera(front: cfg.front, virtual: true), wide = camera(front: cfg.front, virtual: false)
+        var chosen = virtual
+        var wanted: [VideoSpec] = []
+        if cfg.mode == .video { wanted = VideoSpec.video }
+        if cfg.mode == .slomo { wanted = VideoSpec.slomo }
+        if cfg.mode == .timeLapse { wanted = [.standard] }
+        // A hot phone slows down, which would hurt face covering most.
+        if cfg.mode == .video, ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            wanted = [.standard]
         }
+        search: for s in wanted {
+            for d in [virtual, wide].compactMap({ $0 }) where format(d, s, subtype: pixelFormat) != nil {
+                chosen = d; spec = s
+                break search
+            }
+        }
+        if !wanted.isEmpty, spec == nil { say("This mode is not available on this camera") }
         guard let d = chosen, let input = try? AVCaptureDeviceInput(device: d) else {
             say("No camera available"); return
         }
@@ -186,8 +188,6 @@ final class CameraEngine: NSObject, ObservableObject {
                 d.activeVideoMinFrameDuration = duration
                 d.activeVideoMaxFrameDuration = duration
                 d.unlockForConfiguration()
-            } else {
-                say("\(s.label) is not available on this camera")
             }
         }
         videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
@@ -280,26 +280,11 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func publishCapabilities(_ d: AVCaptureDevice) {
-        let type = pixelFormat
-        let wide = camera(front: cfg.front, virtual: false)
-        let supported: (VideoSpec) -> Bool = { s in
-            self.format(d, s, subtype: type) != nil || wide.map { self.format($0, s, subtype: type) != nil } == true
-        }
-        let videos = VideoSpec.video.filter(supported), slows = VideoSpec.slomo.filter(supported)
-        var mps: [Int] = []
-        for dim in d.activeFormat.supportedMaxPhotoDimensions {
-            let mp = Int((Double(dim.width) * Double(dim.height) / 1_000_000).rounded())
-            let nominal = mp >= 40 ? 48 : mp >= 20 ? 24 : mp >= 16 ? 18 : 12
-            if !mps.contains(nominal) { mps.append(nominal) }
-        }
         let m = d.displayVideoZoomFactorMultiplier
         var zooms = ([d.minAvailableVideoZoomFactor] + d.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) })
             .map { ($0 * m * 10).rounded() / 10 }
         for z in [1, 2] as [CGFloat] where !zooms.contains(z) { zooms.append(z) }
         DispatchQueue.main.async {
-            self.videoSpecs = videos
-            self.slomoSpecs = slows
-            self.megapixelChoices = mps.isEmpty ? [12] : mps
             self.zoomLabels = zooms.sorted()
             self.locked = false
         }
@@ -404,11 +389,7 @@ final class CameraEngine: NSObject, ObservableObject {
             s.flashMode = cfg.flash == .on ? .on : cfg.flash == .off ? .off : .auto
         }
         s.photoQualityPrioritization = .quality
-        let dims = device?.activeFormat.supportedMaxPhotoDimensions ?? []
-        let wanted = Double(cfg.megapixels) * 1_000_000
-        if let best = dims.min(by: { abs(Double($0.width) * Double($0.height) - wanted) < abs(Double($1.width) * Double($1.height) - wanted) }) {
-            s.maxPhotoDimensions = best
-        }
+        s.maxPhotoDimensions = photoOut.maxPhotoDimensions   // the most this camera offers
         photoOut.capturePhoto(with: s, delegate: self)
     }
 
@@ -428,7 +409,7 @@ final class CameraEngine: NSObject, ObservableObject {
 
     private func saveStill(_ image: CIImage) {
         let at = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-        guard let data = Library.encode(at, context: context, highEfficiency: cfg.highEfficiency) else {
+        guard let data = Library.encode(at, context: context) else {
             setBusy(false); say("Could not encode photo"); return
         }
         Library.save(photo: data, location: currentLocation) { ok in
@@ -470,12 +451,9 @@ final class CameraEngine: NSObject, ObservableObject {
 
     private func record(_ buffer: CVPixelBuffer, at time: CMTime) {
         if recorder == nil {
-            let hdr = pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            let codec: AVVideoCodecType = cfg.proRes && cfg.mode == .video ? .proRes422HQ
-                : hdr || cfg.highEfficiency ? .hevc : .h264
             do {
                 recorder = try MovieRecorder(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
-                                             codec: codec, hdr: hdr, withAudio: cfg.mode != .timeLapse)
+                                             withAudio: cfg.mode != .timeLapse)
             } catch {
                 say("This format cannot be recorded"); endRecording(); return
             }
@@ -519,7 +497,7 @@ final class CameraEngine: NSObject, ObservableObject {
         item.dataType = "com.apple.metadata.datatype.UTF-8"
         let still = CMTimeMaximum(p.shot - first.1, .zero)
         guard let movie = try? MovieRecorder(width: CVPixelBufferGetWidth(first.0), height: CVPixelBufferGetHeight(first.0),
-                                             codec: .hevc, hdr: false, withAudio: false,
+                                             withAudio: false,
                                              metadata: [item], stillTime: still) else { setBusy(false); return }
         for (buffer, time) in frames {
             var waits = 0
@@ -620,7 +598,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         guard let source = CMSampleBufferGetImageBuffer(sample) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         let raw = CIImage(cvPixelBuffer: source)
-        let fps = cfg.mode == .slomo ? cfg.slomoSpec.fps : cfg.mode == .video ? cfg.videoSpec.fps : 30
+        let fps = spec?.fps ?? 30
         let styled = FaceOverlay.apply(cfg.style, to: raw)
 
         if output === frontOut {
@@ -640,8 +618,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
             covered = pip.transformed(by: CGAffineTransform(translationX: 32, y: covered.extent.height - pip.extent.height - 32))
                 .composited(over: covered)
         }
-        let format = cfg.proRes && cfg.mode == .video ? kCVPixelFormatType_32BGRA : pixelFormat
-        guard let buffer = pool.buffer(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source), format: format, limit: 16)
+        guard let buffer = pool.buffer(width: CVPixelBufferGetWidth(source), height: CVPixelBufferGetHeight(source), format: pixelFormat, limit: 16)
         else { return }
         CVBufferPropagateAttachments(source, buffer)   // colour tags only, no pixels
         context.render(covered, to: buffer)
@@ -686,7 +663,7 @@ extension CameraEngine: AVCapturePhotoCaptureDelegate {
             guard self.cfg.livePhoto else { self.saveStill(image); return }
             let id = UUID().uuidString
             let moved = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-            guard let still = Library.encode(moved, context: self.context, highEfficiency: self.cfg.highEfficiency, liveID: id)
+            guard let still = Library.encode(moved, context: self.context, liveID: id)
             else { self.setBusy(false); return }
             self.livePending = (still, id, self.lastTime, self.currentLocation)
         }

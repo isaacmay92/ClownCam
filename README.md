@@ -25,6 +25,7 @@ Lock Screen launch, and the level indicator are not built yet.
 ## Differences from Apple's Camera
 - Styles, Night, Pano and Time-lapse are this app's own versions.
 - Night saves at preview resolution. Live Photos have no sound.
-- ProRes is encoded from 8-bit frames.
+- Quality is automatic: the largest photo size, and 4K 30 video (1080p 30 if unsupported or the phone is hot).
+  Slo-mo is 1080p 120. Videos are saved as HEVC MP4 and photos as HEIC.
 - Slo-mo saves a high-frame-rate file; check how Photos plays it.
 - Dual records 1080p at 30 fps, portrait orientation.
