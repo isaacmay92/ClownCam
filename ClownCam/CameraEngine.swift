@@ -32,6 +32,8 @@ final class CameraEngine: NSObject, ObservableObject {
     private var frontOut = AVCaptureVideoDataOutput()
     private var audioOut = AVCaptureAudioDataOutput()
     private var photoOut = AVCapturePhotoOutput()
+    private var faceOut = AVCaptureMetadataOutput()
+    private var cameraFaces: (boxes: [CGRect], time: Double) = ([], 0)
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationWatch: NSKeyValueObservation?
 
@@ -138,6 +140,8 @@ final class CameraEngine: NSObject, ObservableObject {
         frontOut = AVCaptureVideoDataOutput()
         audioOut = AVCaptureAudioDataOutput()
         photoOut = AVCapturePhotoOutput()
+        faceOut = AVCaptureMetadataOutput()
+        cameraFaces = ([], 0)
         configured = true
         overlay.reset(); frontOverlay.reset()
         liveRing = []; livePending = nil; frontImage = nil; panoActive = false
@@ -176,6 +180,13 @@ final class CameraEngine: NSObject, ObservableObject {
         videoOut.alwaysDiscardsLateVideoFrames = true
         videoOut.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOut) { session.addOutput(videoOut) }
+        if session.canAddOutput(faceOut) {
+            session.addOutput(faceOut)
+            if faceOut.availableMetadataObjectTypes.contains(.face) {
+                faceOut.metadataObjectTypes = [.face]
+                faceOut.setMetadataObjectsDelegate(self, queue: queue)
+            }
+        }
         if cfg.mode == .photo {
             session.sessionPreset = .photo
             if session.canAddOutput(photoOut) { session.addOutput(photoOut) }
@@ -193,6 +204,15 @@ final class CameraEngine: NSObject, ObservableObject {
         videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
         session.commitConfiguration()
 
+        if spec == nil, (try? d.lockForConfiguration()) != nil {
+            // In low light the camera slows to about 15 fps, which smears faces until they can't be
+            // recognised. Holding 30 fps halves the blur, at the cost of a darker picture.
+            let steady = CMTime(value: 1, timescale: 30)
+            if d.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
+                d.activeVideoMaxFrameDuration = steady
+            }
+            d.unlockForConfiguration()
+        }
         if cfg.mode == .photo, let largest = d.activeFormat.supportedMaxPhotoDimensions.last {
             photoOut.maxPhotoDimensions = largest
         }
@@ -612,8 +632,10 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
             return
         }
 
+        let hints = abs(CMTimeGetSeconds(time) - cameraFaces.time) < 0.12 ? cameraFaces.boxes : []
         // If detection or rendering fails, the frame is dropped. The original is never used instead.
-        guard var covered = overlay.process(styled, at: CMTimeGetSeconds(time), every: fps / 30) else { return }
+        guard var covered = overlay.process(styled, at: CMTimeGetSeconds(time), every: fps / 30,
+                                        hints: hints) else { return }
         if cfg.mode == .dual, let pip = frontImage {
             covered = pip.transformed(by: CGAffineTransform(translationX: 32, y: covered.extent.height - pip.extent.height - 32))
                 .composited(over: covered)
@@ -667,6 +689,20 @@ extension CameraEngine: AVCapturePhotoCaptureDelegate {
             else { self.setBusy(false); return }
             self.livePending = (still, id, self.lastTime, self.currentLocation)
         }
+    }
+}
+
+extension CameraEngine: AVCaptureMetadataOutputObjectsDelegate {
+    /// Faces found by the camera hardware, used as a second opinion by FaceOverlay.
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+        guard output === faceOut, let video = videoOut.connection(with: .video), let first = objects.first else { return }
+        let boxes = objects.compactMap { object -> CGRect? in
+            // Rotated to match the video frames; 0...1 with the origin at the top left.
+            guard let b = videoOut.transformedMetadataObject(for: object, connection: video)?.bounds,
+                  b.width > 0, b.height > 0, b.maxX < 1.5, b.maxY < 1.5 else { return nil }
+            return CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        }
+        cameraFaces = (boxes, CMTimeGetSeconds(first.time))
     }
 }
 

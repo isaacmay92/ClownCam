@@ -27,7 +27,7 @@ final class FaceOverlay {
 
     /// How long a cover stays once its face can't be found, in seconds.
     private enum Linger {
-        static let leaving = 0.1       // it was heading out of the picture
+        static let leaving = 0.1       // it was heading out, and no person can be seen
         static let nobody = 0.25       // no person can be seen at all
         static let someone = 0.6       // a person is there, so the face probably is too
         static let followed = 0.4      // extra time while the tracker still follows it
@@ -61,14 +61,19 @@ final class FaceOverlay {
         return context.createCGImage(small, from: small.extent.integral)
     }
 
-    /// Lifts shadows so faces stand out in low light. Only used for finding faces.
+    /// Extra room added around a brightened copy, as a fraction of its size.
+    private static let margin: CGFloat = 0.25
+
+    /// Lifts shadows so faces stand out in low light, and stretches the edges outward, because a face
+    /// cut off by the frame is easier to find with some space around it. Only used for finding faces.
     private func brighten(_ image: CGImage) -> CGImage? {
-        let source = CIImage(cgImage: image)
+        let small = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: 0.6, y: 0.6))
         let gamma = CIFilter.gammaAdjust()
-        gamma.inputImage = source
+        gamma.inputImage = small.clampedToExtent()
         gamma.power = 0.5
+        let area = small.extent.insetBy(dx: -small.extent.width * Self.margin, dy: -small.extent.height * Self.margin)
         guard let out = gamma.outputImage else { return nil }
-        return context.createCGImage(out, from: source.extent)
+        return context.createCGImage(out, from: area)
     }
 
     /// Vision uses 0...1 with the origin bottom-left, like Core Image.
@@ -82,19 +87,21 @@ final class FaceOverlay {
     }
 
     /// Full faces get the normal size. Cut-off, turned or doubtful ones get a larger cover.
-    private func faces(_ image: CGImage, in e: CGRect, dark: Bool) -> [Hit]? {
+    /// `area` is the part of the picture, in pixels, that `image` shows; `e` is the picture itself.
+    private func faces(_ image: CGImage, of area: CGRect, in e: CGRect, dark: Bool) -> [Hit]? {
         let request = VNDetectFaceRectanglesRequest()
         do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch { return nil }
-        return (request.results ?? []).map { face in
-            let b = face.boundingBox
-            let cut = b.minX < 0.01 || b.minY < 0.01 || b.maxX > 0.99 || b.maxY > 0.99
+        return (request.results ?? []).compactMap { face in
+            let rect = Self.pixels(face.boundingBox, in: area)
+            guard rect.intersects(e) else { return nil }
+            let cut = !e.insetBy(dx: e.width * 0.01, dy: e.height * 0.01).contains(rect)
             let turned = abs(face.yaw?.doubleValue ?? 0) > 0.6
             var grow: CGFloat = 1
             if dark { grow += 0.15 }
             if turned { grow += 0.15 }
             if face.confidence < 0.7 { grow += 0.2 }
             if cut { grow += 0.35 }
-            return Hit(rect: Self.pixels(b, in: e), grow: grow, clear: grow == 1)
+            return Hit(rect: rect, grow: grow, clear: grow == 1)
         }
     }
 
@@ -201,12 +208,15 @@ final class FaceOverlay {
     /// Finds every face in a frame. The slower checks run only when a known face has gone missing,
     /// or now and then (`sweep`) to pick up faces the plain detector cannot see.
     private func update(_ tracks: [Track], frame: CGImage, before: CGImage?, in e: CGRect,
-                        elapsed: Double, sweep: Bool) -> [Track]? {
-        guard var hits = faces(frame, in: e, dark: false) else { return nil }
+                        elapsed: Double, sweep: Bool, hints: [CGRect] = []) -> [Track]? {
+        guard var hits = faces(frame, of: e, in: e, dark: false) else { return nil }
+        // The camera's own detector is a second opinion. It can be a frame behind, so allow for movement.
+        add(hints.map { Hit(rect: Self.pixels($0, in: e), grow: 1.2, clear: false) }, to: &hits)
         var pairs = pair(tracks, with: hits)
         var someone = !hits.isEmpty
         if pairs.count < tracks.count || (hits.isEmpty && sweep) {
-            if let bright = brighten(frame), let more = faces(bright, in: e, dark: true) { add(more, to: &hits) }
+            let wide = e.insetBy(dx: -e.width * Self.margin, dy: -e.height * Self.margin)
+            if let bright = brighten(frame), let more = faces(bright, of: wide, in: e, dark: true) { add(more, to: &hits) }
             pairs = pair(tracks, with: hits)
             if pairs.count < tracks.count || hits.isEmpty {
                 let people = heads(frame, in: e)
@@ -241,7 +251,7 @@ final class FaceOverlay {
             }
             // Reaches full size in about a fifth of a second.
             lost.grow = min(Self.maxGrow, max(old.grow, 1.2) + 4 * elapsed)
-            let limit = Self.isLeaving(lost, e) ? Linger.leaving : someone ? Linger.someone : Linger.nobody
+            let limit = someone ? Linger.someone : Self.isLeaving(lost, e) ? Linger.leaving : Linger.nobody
             if lost.blind <= limit, lost.misses <= limit + Linger.followed { next.append(lost) }
         }
         let taken = Set(pairs.values)
@@ -253,9 +263,10 @@ final class FaceOverlay {
 
     /// Video frames. With `every` above 1 (high frame rates) detection runs beside recording so it
     /// does not stall frames, and covers are enlarged to allow for movement. Lost faces stay covered
-    /// for a moment (see `Linger`). Returns nil if detection failed, so the caller drops the frame instead of
+    /// for a moment (see `Linger`). `hints` are faces the camera itself reported, as 0...1 of the frame.
+    /// Returns nil if detection failed, so the caller drops the frame instead of
     /// saving it uncovered.
-    func process(_ image: CIImage, at time: Double, every: Int) -> CIImage? {
+    func process(_ image: CIImage, at time: Double, every: Int, hints: [CGRect] = []) -> CIImage? {
         lock.lock()
         counter += 1
         let now = counter, current = generation
@@ -269,10 +280,10 @@ final class FaceOverlay {
         lock.unlock()
 
         let e = image.extent
-        let sweep = first || alert || now % (6 * max(every, 1)) < max(every, 1)
+        let sweep = first || alert || now % (3 * max(every, 1)) < max(every, 1)
         if first || every <= 1 {
             guard let frame = shrink(image, to: 1280),
-                  let next = update(tracks, frame: frame, before: before, in: e, elapsed: elapsed, sweep: sweep)
+                  let next = update(tracks, frame: frame, before: before, in: e, elapsed: elapsed, sweep: sweep, hints: hints)
             else { if first { reset() }; return nil }
             lock.lock()
             store(next, frame: frame, number: now, time: time)
@@ -281,7 +292,7 @@ final class FaceOverlay {
             detectQueue.async {
                 let frame = self.shrink(image, to: 1280)
                 let next = frame.flatMap {
-                    self.update(tracks, frame: $0, before: before, in: e, elapsed: elapsed, sweep: sweep)
+                    self.update(tracks, frame: $0, before: before, in: e, elapsed: elapsed, sweep: sweep, hints: hints)
                 }
                 self.lock.lock(); defer { self.lock.unlock() }
                 self.inFlight = false
