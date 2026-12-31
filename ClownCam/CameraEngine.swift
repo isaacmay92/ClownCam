@@ -56,6 +56,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var liveRing: [(CVPixelBuffer, CMTime)] = []
     private var livePending: (data: Data, id: String, shot: CMTime, location: CLLocation?)?
     private var lastTime = CMTime.zero
+    private var frameSize = CGSize(width: 1, height: 1)
 
     private var nightSum: CIImage?
     private var nightCount = 0, nightTarget = 0
@@ -624,7 +625,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
 
         if output === frontOut {
             frontImage = nil
-            guard let covered = frontOverlay.process(styled, every: 2, hold: 15) else { return }
+            guard let covered = frontOverlay.process(styled, every: 2, hold: 30) else { return }
             let small = covered.transformed(by: CGAffineTransform(scaleX: 0.3, y: 0.3))
             if let b = pipPool.buffer(width: Int(small.extent.width), height: Int(small.extent.height), format: kCVPixelFormatType_32BGRA) {
                 context.render(small, to: b)
@@ -634,7 +635,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         }
 
         // If detection or rendering fails, the frame is dropped. The original is never used instead.
-        guard var covered = overlay.process(styled, every: fps / 30, hold: fps / 2) else { return }
+        guard var covered = overlay.process(styled, every: fps / 30, hold: fps) else { return }
         if cfg.mode == .dual, let pip = frontImage {
             covered = pip.transformed(by: CGAffineTransform(translationX: 32, y: covered.extent.height - pip.extent.height - 32))
                 .composited(over: covered)
@@ -646,6 +647,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         context.render(covered, to: buffer)
         let result = CIImage(cvPixelBuffer: buffer)
         lastTime = time
+        frameSize = raw.extent.size
 
         if wantsRecording { record(buffer, at: time) }
         if cfg.mode == .photo {
@@ -674,7 +676,8 @@ extension CameraEngine: AVCapturePhotoCaptureDelegate {
             // original thumbnail, depth map or metadata is carried over.
             guard error == nil, let data = photo.fileDataRepresentation(),
                   let original = CIImage(data: data, options: [.applyOrientationProperty: true]),
-                  var image = self.stillOverlay.processStill(FaceOverlay.apply(self.cfg.style, to: original))
+                  var image = self.stillOverlay.processStill(FaceOverlay.apply(self.cfg.style, to: original),
+                                                                live: self.overlay.liveBoxes(in: self.frameSize))
             else { self.setBusy(false); self.say("Photo failed. Nothing was saved."); return }
             if self.cfg.front && self.cfg.mirrorFront {
                 image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1))
