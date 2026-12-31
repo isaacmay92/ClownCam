@@ -603,7 +603,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
 
         if output === frontOut {
             frontImage = nil
-            guard let covered = frontOverlay.process(styled, every: 2, hold: 30) else { return }
+            guard let covered = frontOverlay.process(styled, at: CMTimeGetSeconds(time), every: 2) else { return }
             let small = covered.transformed(by: CGAffineTransform(scaleX: 0.3, y: 0.3))
             if let b = pipPool.buffer(width: Int(small.extent.width), height: Int(small.extent.height), format: kCVPixelFormatType_32BGRA) {
                 context.render(small, to: b)
@@ -613,7 +613,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         }
 
         // If detection or rendering fails, the frame is dropped. The original is never used instead.
-        guard var covered = overlay.process(styled, every: fps / 30, hold: fps) else { return }
+        guard var covered = overlay.process(styled, at: CMTimeGetSeconds(time), every: fps / 30) else { return }
         if cfg.mode == .dual, let pip = frontImage {
             covered = pip.transformed(by: CGAffineTransform(translationX: 32, y: covered.extent.height - pip.extent.height - 32))
                 .composited(over: covered)

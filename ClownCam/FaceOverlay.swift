@@ -14,15 +14,24 @@ final class FaceOverlay {
     private struct Track {
         var rect: CGRect
         var grow: CGFloat          // 1 for a clear, full face; larger the less certain the reading
-        var step: CGFloat = 0      // movement per frame
-        var misses = 0             // frames since a detector last saw it
-        var blind = 0              // frames since anything, including the tracker, placed it
+        var velocity = CGVector.zero   // pixels per second
+        var misses = 0.0           // seconds since a detector last saw it
+        var blind = 0.0            // seconds since anything, including the tracker, placed it
+        var speed: CGFloat { hypot(velocity.dx, velocity.dy) }
     }
 
     /// One reading from a detector.
     private struct Hit { var rect: CGRect; var grow: CGFloat; var clear: Bool }
 
     private static let maxGrow: CGFloat = 2
+
+    /// How long a cover stays once its face can't be found, in seconds.
+    private enum Linger {
+        static let leaving = 0.1       // it was heading out of the picture
+        static let nobody = 0.25       // no person can be seen at all
+        static let someone = 0.6       // a person is there, so the face probably is too
+        static let followed = 0.4      // extra time while the tracker still follows it
+    }
 
     private var held: [Track] = []
     private var previous: CGImage?
@@ -35,10 +44,12 @@ final class FaceOverlay {
     private var failed = false
     private var generation = 0
     private var lastResult = 0
+    private var lastTime = 0.0         // when `held` was measured
+    private var alertUntil = 0.0       // search every frame until then, in case a dropped face is still there
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        held = []; previous = nil; counter = 0; lastResult = 0; failed = false; generation += 1
+        held = []; previous = nil; counter = 0; lastResult = 0; lastTime = 0; alertUntil = 0; failed = false; generation += 1
     }
 
     // MARK: - Detectors
@@ -88,13 +99,15 @@ final class FaceOverlay {
     }
 
     /// Where heads should be, judged from eyes, ears, nose, neck and shoulders, or the upper body.
-    private func heads(_ image: CGImage, in e: CGRect) -> [Hit] {
+    /// `someone` is true if any person is visible, even without a head to cover.
+    private func heads(_ image: CGImage, in e: CGRect) -> (hits: [Hit], someone: Bool) {
         let pose = VNDetectHumanBodyPoseRequest()
         let body = VNDetectHumanRectanglesRequest()
         body.upperBodyOnly = true
         try? VNImageRequestHandler(cgImage: image, options: [:]).perform([pose, body])
 
         var found: [Hit] = []
+        var someone = false
         for person in pose.results ?? [] {
             func point(_ joint: VNHumanBodyPoseObservation.JointName) -> CGPoint? {
                 guard let p = try? person.recognizedPoint(joint), p.confidence > 0.2 else { return nil }
@@ -104,6 +117,7 @@ final class FaceOverlay {
                 guard let a, let b else { return 0 }
                 return hypot(a.x - b.x, a.y - b.y)
             }
+            if point(.leftShoulder) != nil || point(.rightShoulder) != nil || point(.neck) != nil { someone = true }
             let nose = point(.nose)
             let leftEye = point(.leftEye), rightEye = point(.rightEye)
             let leftEar = point(.leftEar), rightEar = point(.rightEar)
@@ -117,13 +131,14 @@ final class FaceOverlay {
             found.append(Hit(rect: Self.square(center, side), grow: 1.35, clear: false))
         }
         for person in body.results ?? [] where person.confidence > 0.4 {
+            someone = true
             let r = Self.pixels(person.boundingBox, in: e)
             // Skip people whose head is already placed.
             if found.contains(where: { r.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }) { continue }
             let side = min(r.width, r.height) * 0.5
             found.append(Hit(rect: Self.square(CGPoint(x: r.midX, y: r.maxY - side * 0.6), side), grow: 1.5, clear: false))
         }
-        return found
+        return (found, someone || !found.isEmpty)
     }
 
     /// Follows whatever was under the cover from the last frame to this one.
@@ -138,7 +153,7 @@ final class FaceOverlay {
               let seed = start.results?.first as? VNDetectedObjectObservation else { return nil }
         let next = VNTrackObjectRequest(detectedObjectObservation: seed)
         guard (try? handler.perform([next], on: new)) != nil,
-              let result = next.results?.first as? VNDetectedObjectObservation, result.confidence > 0.3 else { return nil }
+              let result = next.results?.first as? VNDetectedObjectObservation, result.confidence > 0.5 else { return nil }
         let r = Self.pixels(result.boundingBox, in: e)
         // Keep the size: the tracker shrinks boxes that slide out of the picture.
         return CGRect(x: r.midX - rect.width / 2, y: r.midY - rect.height / 2, width: rect.width, height: rect.height)
@@ -171,17 +186,32 @@ final class FaceOverlay {
         for hit in extra where !hits.contains(where: { $0.rect.intersects(hit.rect) }) { hits.append(hit) }
     }
 
+    private static func velocity(from a: CGRect, to b: CGRect, in seconds: Double) -> CGVector {
+        CGVector(dx: (b.midX - a.midX) / seconds, dy: (b.midY - a.midY) / seconds)
+    }
+
+    /// True if, at its last known speed, most of the face would be out of the picture by now.
+    private static func isLeaving(_ track: Track, _ e: CGRect) -> Bool {
+        let t = max(track.blind, 0.03)
+        let now = track.rect.offsetBy(dx: track.velocity.dx * t, dy: track.velocity.dy * t)
+        let seen = now.intersection(e)
+        return seen.isNull || seen.width * seen.height < 0.4 * now.width * now.height
+    }
+
     /// Finds every face in a frame. The slower checks run only when a known face has gone missing,
     /// or now and then (`sweep`) to pick up faces the plain detector cannot see.
     private func update(_ tracks: [Track], frame: CGImage, before: CGImage?, in e: CGRect,
-                        hold: Int, elapsed: Int, sweep: Bool) -> [Track]? {
+                        elapsed: Double, sweep: Bool) -> [Track]? {
         guard var hits = faces(frame, in: e, dark: false) else { return nil }
         var pairs = pair(tracks, with: hits)
+        var someone = !hits.isEmpty
         if pairs.count < tracks.count || (hits.isEmpty && sweep) {
             if let bright = brighten(frame), let more = faces(bright, in: e, dark: true) { add(more, to: &hits) }
             pairs = pair(tracks, with: hits)
             if pairs.count < tracks.count || hits.isEmpty {
-                add(heads(frame, in: e), to: &hits)
+                let people = heads(frame, in: e)
+                someone = someone || people.someone
+                add(people.hits, to: &hits)
                 pairs = pair(tracks, with: hits)
             }
         }
@@ -195,23 +225,24 @@ final class FaceOverlay {
                 if !hit.clear {
                     rect = Self.square(CGPoint(x: rect.midX, y: rect.midY), max(rect.width, rect.height, old.rect.width))
                 }
-                let moved = hypot(rect.midX - old.rect.midX, rect.midY - old.rect.midY) / CGFloat(max(elapsed, 1))
                 // Grow at once, shrink back gradually.
-                next.append(Track(rect: rect, grow: max(hit.grow, old.grow - 0.05 * CGFloat(elapsed)), step: moved))
+                next.append(Track(rect: rect, grow: max(hit.grow, old.grow - 1.5 * elapsed),
+                                  velocity: Self.velocity(from: old.rect, to: rect, in: elapsed)))
                 continue
             }
             var lost = old
             lost.misses += elapsed
             if let before, let rect = follow(old.rect, from: before, to: frame, in: e) {
-                lost.step = hypot(rect.midX - old.rect.midX, rect.midY - old.rect.midY) / CGFloat(max(elapsed, 1))
+                lost.velocity = Self.velocity(from: old.rect, to: rect, in: elapsed)
                 lost.rect = rect
                 lost.blind = 0
             } else {
                 lost.blind += elapsed
             }
-            // Reaches full size a third of the way through the hold time.
-            lost.grow = min(Self.maxGrow, max(old.grow, 1.2) + 2.4 * CGFloat(elapsed) / CGFloat(max(hold, 1)))
-            if lost.blind <= hold, lost.misses <= hold * 3 { next.append(lost) }
+            // Reaches full size in about a fifth of a second.
+            lost.grow = min(Self.maxGrow, max(old.grow, 1.2) + 4 * elapsed)
+            let limit = Self.isLeaving(lost, e) ? Linger.leaving : someone ? Linger.someone : Linger.nobody
+            if lost.blind <= limit, lost.misses <= limit + Linger.followed { next.append(lost) }
         }
         let taken = Set(pairs.values)
         for (h, hit) in hits.enumerated() where !taken.contains(h) {
@@ -222,52 +253,61 @@ final class FaceOverlay {
 
     /// Video frames. With `every` above 1 (high frame rates) detection runs beside recording so it
     /// does not stall frames, and covers are enlarged to allow for movement. Lost faces stay covered
-    /// for `hold` frames. Returns nil if detection failed, so the caller drops the frame instead of
+    /// for a moment (see `Linger`). Returns nil if detection failed, so the caller drops the frame instead of
     /// saving it uncovered.
-    func process(_ image: CIImage, every: Int, hold: Int) -> CIImage? {
+    func process(_ image: CIImage, at time: Double, every: Int) -> CIImage? {
         lock.lock()
         counter += 1
         let now = counter, current = generation
         let first = now == 1
         let due = !first && every > 1 && !inFlight && now - lastResult >= every
         if due { inFlight = true }
-        let tracks = held, before = previous, elapsed = max(1, now - lastResult)
+        let tracks = held, before = previous
+        // Real time, because the camera slows down in low light.
+        let elapsed = min(max(time - lastTime, 0.004), 0.5)
+        let alert = time < alertUntil
         lock.unlock()
 
         let e = image.extent
-        let sweep = first || now % (6 * max(every, 1)) < max(every, 1)
+        let sweep = first || alert || now % (6 * max(every, 1)) < max(every, 1)
         if first || every <= 1 {
             guard let frame = shrink(image, to: 1280),
-                  let next = update(tracks, frame: frame, before: before, in: e, hold: hold, elapsed: elapsed, sweep: sweep)
+                  let next = update(tracks, frame: frame, before: before, in: e, elapsed: elapsed, sweep: sweep)
             else { if first { reset() }; return nil }
             lock.lock()
-            held = next; previous = frame; lastResult = now
+            store(next, frame: frame, number: now, time: time)
             lock.unlock()
         } else if due {
             detectQueue.async {
                 let frame = self.shrink(image, to: 1280)
                 let next = frame.flatMap {
-                    self.update(tracks, frame: $0, before: before, in: e, hold: hold, elapsed: elapsed, sweep: sweep)
+                    self.update(tracks, frame: $0, before: before, in: e, elapsed: elapsed, sweep: sweep)
                 }
                 self.lock.lock(); defer { self.lock.unlock() }
                 self.inFlight = false
                 guard current == self.generation else { return }
                 self.failed = next == nil
-                if let next { self.held = next; self.previous = frame; self.lastResult = now }
+                if let next, let frame { self.store(next, frame: frame, number: now, time: time) }
             }
         }
 
         lock.lock()
-        let age = CGFloat(now - lastResult)
+        let age = max(0, time - lastTime)
         let covers = held.map { t -> (CGRect, CGFloat) in
             guard every > 1 else { return (t.rect, t.grow) }
             // The box is a few frames old: allow for how far the face may have moved since.
-            let travel = t.step * age / max(t.rect.width, 1)
+            let travel = t.speed * age / max(t.rect.width, 1)
             return (t.rect, min(Self.maxGrow * 1.25, t.grow * 1.2 + travel))
         }
         let broken = failed
         lock.unlock()
         return broken ? nil : draw(covers, on: image)
+    }
+
+    /// Call with `lock` held.
+    private func store(_ next: [Track], frame: CGImage, number: Int, time: Double) {
+        if next.count < held.count { alertUntil = time + 1 }
+        held = next; previous = frame; lastResult = number; lastTime = time
     }
 
     /// Faces being covered on screen right now, as 0...1 of the frame.
@@ -282,7 +322,7 @@ final class FaceOverlay {
     func processStill(_ image: CIImage, live: [CGRect]) -> CIImage? {
         let e = image.extent
         guard let frame = shrink(image, to: 2048),
-              let found = update([], frame: frame, before: nil, in: e, hold: 1, elapsed: 1, sweep: true) else { return nil }
+              let found = update([], frame: frame, before: nil, in: e, elapsed: 0.5, sweep: true) else { return nil }
         var covers = found.map { ($0.rect, $0.grow) }
         for box in live {
             let rect = Self.pixels(box, in: e)
