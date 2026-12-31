@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import AVKit
 import MetalKit
 import CoreImage
@@ -88,6 +89,10 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
     @State private var showSettings = false
     @State private var grid = false
+    @State private var coverItem: PhotosPickerItem?
+    @State private var coverThumb = Cover.thumbnail
+    @State private var coverIsCustom = Cover.isCustom
+    @State private var coverError = false
     @State private var pinchStart: CGFloat?
 
     private func bind<T>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
@@ -225,9 +230,50 @@ struct ContentView: View {
         .padding(.horizontal, 32)
     }
 
+    private func loadCover(_ item: PhotosPickerItem) async {
+        let data = try? await item.loadTransferable(type: Data.self)
+        let ok = await Task.detached { data.map { Cover.choose($0) } ?? false }.value
+        await MainActor.run {
+            coverError = !ok
+            refreshCover()
+            coverItem = nil   // so the same picture can be picked again
+        }
+    }
+
+    private func refreshCover() {
+        coverThumb = Cover.thumbnail
+        coverIsCustom = Cover.isCustom
+    }
+
+    private var coverSection: some View {
+        Section {
+            if let coverThumb {
+                Image(uiImage: coverThumb).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity).frame(height: 120)
+            }
+            PhotosPicker("Choose cover image", selection: $coverItem, matching: .images)
+            if coverIsCustom {
+                Button("Use default clown") {
+                    Cover.useDefault()
+                    coverError = false
+                    refreshCover()
+                }
+            }
+            if coverError { Text("That image could not be used. The cover was not changed.").foregroundStyle(.red) }
+        } header: {
+            Text("Face cover")
+        } footer: {
+            Text("See-through areas over the face are filled with black.")
+        }
+        .onChange(of: coverItem) { _, item in
+            if let item { Task { await loadCover(item) } }
+        }
+    }
+
     private var settingsSheet: some View {
         NavigationStack {
             Form {
+                coverSection
                 Section("Photo") {
                     Picker("Aspect", selection: bind(\.aspect)) {
                         ForEach(Aspect.allCases, id: \.self) { Text($0.rawValue) }

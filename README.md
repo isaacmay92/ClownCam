@@ -1,7 +1,8 @@
 # ClownCam
 
 ## Build
-1. `Clown.png` is already in the `ClownCam` folder. Replace it there to change the artwork.
+1. `Clown.png` is already in the `ClownCam` folder. Replace it there to change the default artwork,
+   or pick your own image in the app under Settings > Face cover.
 2. Open `ClownCam.xcodeproj` in Xcode 26 or later.
 3. Target > Signing & Capabilities: choose your Team and change the bundle identifier to something unique.
 4. Plug in your iPhone (iOS 26+), turn on Developer Mode, press Run. The camera does not work in the Simulator.

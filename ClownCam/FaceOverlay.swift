@@ -3,15 +3,12 @@ import CoreImage.CIFilterBuiltins
 import Vision
 import UIKit
 
-/// Finds faces and draws Clown.png over them. Every saved pixel goes through here.
+/// Finds faces and draws the cover image over them. Every saved pixel goes through here.
 final class FaceOverlay {
-    /// Size of the clown relative to the detected face box. Bigger is safer.
-    static let coverage: CGFloat = 1.8
-
-    static let clown: CIImage? = {
-        guard let url = Bundle.main.url(forResource: "Clown", withExtension: "png") else { return nil }
-        return CIImage(contentsOf: url)
-    }()
+    /// Size of the cover relative to the detected face box. Bigger is safer.
+    static let coverage: CGFloat = 1.98
+    /// How far the cover is shifted up, as a fraction of the face box height.
+    static let lift: CGFloat = 0.2
 
     private var held: [(rect: CGRect, ttl: Int)] = []
     private var counter = 0
@@ -98,15 +95,15 @@ final class FaceOverlay {
     }
 
     private func draw(_ faces: [CGRect], on image: CIImage) -> CIImage? {
-        guard let clown = Self.clown else { return nil }
+        guard let cover = Cover.image else { return nil }
         var out = image
         for face in faces {
             let w = face.width * Self.coverage, h = face.height * Self.coverage
-            let scale = max(w / clown.extent.width, h / clown.extent.height)
-            let art = clown.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let scale = max(w / cover.extent.width, h / cover.extent.height)
+            let art = cover.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             // Shift up a little so forehead and hairline are covered too.
             let dx = face.midX - art.extent.midX
-            let dy = face.midY + face.height * 0.2 - art.extent.midY
+            let dy = face.midY + face.height * Self.lift - art.extent.midY
             out = art.transformed(by: CGAffineTransform(translationX: dx, y: dy)).composited(over: out)
         }
         return out.cropped(to: image.extent)

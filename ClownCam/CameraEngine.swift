@@ -369,7 +369,7 @@ final class CameraEngine: NSObject, ObservableObject {
     // MARK: - Shutter
 
     func shutter() {
-        guard FaceOverlay.clown != nil else { say("Clown.png is missing. Capture is disabled."); return }
+        guard Cover.image != nil else { say("The cover image is missing. Capture is disabled."); return }
         if recording || busy && settings.mode == .pano {
             queue.async { self.cfg.mode == .pano ? self.endPano() : self.endRecording() }
             return
