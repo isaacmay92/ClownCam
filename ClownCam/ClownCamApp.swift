@@ -171,7 +171,7 @@ struct ContentView: View {
     }
 
     /// Only the shutter, zoom and screen light stay on show while capturing.
-    private var capturing: Bool { engine.recording || engine.busy && engine.settings.mode == .pano }
+    private var capturing: Bool { engine.recording || engine.lit || engine.busy && engine.settings.mode == .pano }
 
     /// The flash only shows where it does something.
     private var flashWorks: Bool {
@@ -201,6 +201,7 @@ struct ContentView: View {
                 }
                 .foregroundStyle(engine.settings.screenLight && !engine.lit ? .yellow : ink)
                 .disabled(engine.busy)
+                .hidden(while: engine.lit && !engine.recording)   // it can't be switched during a photo
             }
             Spacer()
             Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }

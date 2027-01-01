@@ -696,6 +696,14 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
 }
 
 extension CameraEngine: AVCapturePhotoCaptureDelegate {
+    /// The picture has been taken; only processing is left, so the screen light can go off.
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor settings: AVCaptureResolvedPhotoSettings) {
+        queue.async {
+            // A Live Photo keeps filming for a moment after the still.
+            if !self.cfg.livePhoto { self.setLit(false) }
+        }
+    }
+
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         queue.async {
             // Held in memory only. A new file is encoded from the covered picture, so no

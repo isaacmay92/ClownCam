@@ -101,7 +101,12 @@ final class FaceOverlay {
             if turned { grow += 0.15 }
             if face.confidence < 0.7 { grow += 0.2 }
             if cut { grow += 0.35 }
-            return Hit(rect: rect, grow: grow, clear: grow == 1)
+            let clear = grow == 1
+            // A head tipped sideways, up or down pokes out past its box, chin first. The box itself
+            // is still right, so this only adds size and does not mark the reading as doubtful.
+            let tilt = max(abs(face.roll?.doubleValue ?? 0), abs(face.pitch?.doubleValue ?? 0))
+            grow += min(0.25, max(0, tilt - 0.15) * 0.7)
+            return Hit(rect: rect, grow: grow, clear: clear)
         }
     }
 
