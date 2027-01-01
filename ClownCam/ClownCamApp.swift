@@ -86,6 +86,13 @@ struct Preview: UIViewRepresentable {
     func updateUIView(_ uiView: PreviewView, context: Context) { uiView.surround = lit ? .white : .black }
 }
 
+private extension View {
+    /// Hides a control but keeps its space, so nothing else moves.
+    func hidden(while hide: Bool) -> some View {
+        opacity(hide ? 0 : 1).allowsHitTesting(!hide).accessibilityHidden(hide)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var engine = CameraEngine()
     @Environment(\.scenePhase) private var phase
@@ -163,10 +170,23 @@ struct ContentView: View {
         Text(text).font(.footnote.bold()).foregroundStyle(.white).padding(8).background(.black.opacity(0.6), in: Capsule())
     }
 
+    /// Only the shutter, zoom and screen light stay on show while capturing.
+    private var capturing: Bool { engine.recording || engine.busy && engine.settings.mode == .pano }
+
+    /// The flash only shows where it does something.
+    private var flashWorks: Bool {
+        let s = engine.settings
+        switch s.mode {
+        case .photo: return !s.night && !s.usesScreenLight
+        case .pano: return false
+        case .dual: return true
+        default: return !s.front      // there is no light on the front to film with
+        }
+    }
+
     private var topBar: some View {
         HStack {
-            // The screen light replaces the front camera's own flash.
-            if !engine.settings.usesScreenLight || engine.settings.mode == .dual {
+            if flashWorks, !capturing {
                 Button {
                     let all = Flash.allCases
                     let next = all[(all.firstIndex(of: engine.settings.flash)! + 1) % all.count]
@@ -185,6 +205,7 @@ struct ContentView: View {
             Spacer()
             Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
                 .disabled(engine.recording || engine.busy)
+                .hidden(while: capturing)
         }
         .padding(.horizontal)
     }
@@ -213,22 +234,31 @@ struct ContentView: View {
     }
 
     private var modeBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 20) {
-                ForEach(Mode.allCases) { m in
-                    Button(m.rawValue) { engine.update { $0.mode = m } }
-                        .font(.caption.bold())
-                        .foregroundStyle(engine.settings.mode == m ? (engine.lit ? .orange : .yellow) : ink)
-                }
-            }.padding(.horizontal)
+        ScrollViewReader { bar in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 20) {
+                    ForEach(Mode.allCases) { m in
+                        Button(m.rawValue) { engine.update { $0.mode = m } }
+                            .font(.caption.bold())
+                            .foregroundStyle(engine.settings.mode == m ? (engine.lit ? .orange : .yellow) : ink)
+                    }
+                }.padding(.horizontal)
+            }
+            // Keep the chosen mode in the middle, so its neighbours are never cut off.
+            .onAppear { bar.scrollTo(engine.settings.mode.id, anchor: .center) }
+            .onChange(of: engine.settings.mode) { _, mode in
+                withAnimation { bar.scrollTo(mode.id, anchor: .center) }
+            }
         }
         .disabled(engine.recording || engine.busy)
+        .hidden(while: capturing)
     }
 
     private var bottomBar: some View {
         HStack {
             Button { if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) } }
                 label: { Image(systemName: "photo.on.rectangle").font(.title2) }
+                .hidden(while: capturing)
             Spacer()
             Button { engine.shutter() } label: {
                 ZStack {
@@ -243,6 +273,7 @@ struct ContentView: View {
             Button { engine.update { $0.front.toggle() } }
                 label: { Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title2) }
                 .disabled(engine.recording || engine.busy || engine.settings.mode == .dual)
+                .hidden(while: capturing || engine.settings.mode == .dual)
         }
         .padding(.horizontal, 32)
     }
