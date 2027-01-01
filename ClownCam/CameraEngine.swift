@@ -111,6 +111,16 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
+    /// Unlike other settings, this can change during a recording: it does not touch the camera.
+    func toggleScreenLight() {
+        guard recording else { update { $0.screenLight.toggle() }; return }
+        settings.screenLight.toggle()
+        let on = settings.screenLight
+        UserDefaults.standard.set(on, forKey: "screenLight")
+        lit = settings.usesScreenLight
+        queue.async { self.cfg.screenLight = on }
+    }
+
     private func camera(front: Bool, virtual: Bool) -> AVCaptureDevice? {
         let types: [AVCaptureDevice.DeviceType] = front || !virtual
             ? [.builtInWideAngleCamera]

@@ -172,19 +172,21 @@ struct ContentView: View {
                     let next = all[(all.firstIndex(of: engine.settings.flash)! + 1) % all.count]
                     engine.update { $0.flash = next }
                 } label: { Label(engine.settings.flash.rawValue, systemImage: "bolt.fill") }
+                .disabled(engine.recording || engine.busy)
             }
             if engine.settings.front || engine.settings.mode == .dual {
-                Button { engine.update { $0.screenLight.toggle() } } label: {
+                Button { engine.toggleScreenLight() } label: {
                     Label(engine.settings.screenLight ? "Screen light on" : "Screen light off",
                           systemImage: engine.settings.screenLight ? "sun.max.fill" : "sun.max")
                 }
                 .foregroundStyle(engine.settings.screenLight && !engine.lit ? .yellow : ink)
+                .disabled(engine.busy)
             }
             Spacer()
             Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
+                .disabled(engine.recording || engine.busy)
         }
         .padding(.horizontal)
-        .disabled(engine.recording || engine.busy)
     }
 
     private var gridLines: some View {
