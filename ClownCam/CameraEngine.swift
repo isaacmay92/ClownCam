@@ -67,6 +67,8 @@ final class CameraEngine: NSObject, ObservableObject {
     private var panoWidth: CGFloat = 0
 
     private let location = CLLocationManager()
+    private var darkFrames = 0
+    private var torchDecided = true
 
     // MARK: - Setup
 
@@ -461,6 +463,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private func beginRecording() {
         wantsRecording = true
         lapseStart = .invalid; lapseLast = .invalid; lapseIndex = 0
+        darkFrames = 0; torchDecided = cfg.flash != .auto
         if cfg.flash == .on { setTorch(true) }
         DispatchQueue.main.async { self.recording = true }
     }
@@ -481,6 +484,18 @@ final class CameraEngine: NSObject, ObservableObject {
             }
         }
         queue.async { self.applyRotation() }
+    }
+
+    /// Flash on Auto: turns the light on once the scene has been too dark for about a quarter second,
+    /// then leaves it on, because the light itself makes the scene look bright enough.
+    private func autoTorch() {
+        guard !torchDecided, let d = device else { return }
+        let dark = d.iso >= d.activeFormat.maxISO * 0.7 || d.exposureTargetOffset < -1
+        darkFrames = dark ? darkFrames + 1 : 0
+        if darkFrames >= max(8, (spec?.fps ?? 30) / 4) {
+            torchDecided = true
+            setTorch(true)
+        }
     }
 
     private func setTorch(_ on: Bool) {
@@ -675,7 +690,7 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
         lastTime = time
         frameSize = raw.extent.size
 
-        if wantsRecording { record(buffer, at: time) }
+        if wantsRecording { autoTorch(); record(buffer, at: time) }
         if cfg.mode == .photo {
             if cfg.livePhoto { feedLive(result, at: time) }
             if nightTarget > 0 { feedNight(result) }

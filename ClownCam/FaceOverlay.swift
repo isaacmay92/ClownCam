@@ -45,11 +45,12 @@ final class FaceOverlay {
     private var generation = 0
     private var lastResult = 0
     private var lastTime = 0.0         // when `held` was measured
+    private var scouted: (hits: [Hit], time: Double) = ([], 0)   // found by `scout`, for the next frame
     private var alertUntil = 0.0       // search every frame until then, in case a dropped face is still there
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        held = []; previous = nil; counter = 0; lastResult = 0; lastTime = 0; alertUntil = 0; failed = false; generation += 1
+        held = []; previous = nil; counter = 0; lastResult = 0; lastTime = 0; alertUntil = 0; scouted = ([], 0); failed = false; generation += 1
     }
 
     // MARK: - Detectors
@@ -213,10 +214,12 @@ final class FaceOverlay {
     /// Finds every face in a frame. The slower checks run only when a known face has gone missing,
     /// or now and then (`sweep`) to pick up faces the plain detector cannot see.
     private func update(_ tracks: [Track], frame: CGImage, before: CGImage?, in e: CGRect,
-                        elapsed: Double, sweep: Bool, hints: [CGRect] = []) -> [Track]? {
+                        elapsed: Double, sweep: Bool, hints: [CGRect] = [],
+                        scouted: [Hit] = []) -> [Track]? {
         guard var hits = faces(frame, of: e, in: e, dark: false) else { return nil }
         // The camera's own detector is a second opinion. It can be a frame behind, so allow for movement.
         add(hints.map { Hit(rect: Self.pixels($0, in: e), grow: 1.2, clear: false) }, to: &hits)
+        add(scouted.map { Hit(rect: $0.rect, grow: $0.grow + 0.2, clear: false) }, to: &hits)
         var pairs = pair(tracks, with: hits)
         var someone = !hits.isEmpty
         if pairs.count < tracks.count || (hits.isEmpty && sweep) {
@@ -266,6 +269,20 @@ final class FaceOverlay {
         return next
     }
 
+    /// The slower checks, run beside the camera while no face is known, so that looking for new faces
+    /// does not cost video frames. Every frame still gets the plain check before it is used.
+    private func scout(_ frame: CGImage, in e: CGRect, at time: Double, generation current: Int) {
+        detectQueue.async {
+            var hits: [Hit] = []
+            let wide = e.insetBy(dx: -e.width * Self.margin, dy: -e.height * Self.margin)
+            if let bright = self.brighten(frame), let found = self.faces(bright, of: wide, in: e, dark: true) { hits = found }
+            self.add(self.heads(frame, in: e).hits, to: &hits)
+            self.lock.lock(); defer { self.lock.unlock() }
+            self.inFlight = false
+            if current == self.generation { self.scouted = (hits, time) }
+        }
+    }
+
     /// Video frames. With `every` above 1 (high frame rates) detection runs beside recording so it
     /// does not stall frames, and covers are enlarged to allow for movement. Lost faces stay covered
     /// for a moment (see `Linger`). `hints` are faces the camera itself reported, as 0...1 of the frame.
@@ -282,14 +299,26 @@ final class FaceOverlay {
         // Real time, because the camera slows down in low light.
         let elapsed = min(max(time - lastTime, 0.004), 0.5)
         let alert = time < alertUntil
+        let found = time - scouted.time < 0.25 ? scouted.hits : []
+        scouted.hits = []
+        // Just after losing a face the full search stays in step with the video, to be safe.
+        let scouting = every <= 1 && !first && !alert && tracks.isEmpty
+        let send = scouting && !inFlight && now % 3 == 0
+        if send { inFlight = true }
         lock.unlock()
 
         let e = image.extent
-        let sweep = first || alert || now % (3 * max(every, 1)) < max(every, 1)
+        let sweep = first || alert || !scouting && now % (3 * max(every, 1)) < max(every, 1)
         if first || every <= 1 {
             guard let frame = shrink(image, to: 1280),
-                  let next = update(tracks, frame: frame, before: before, in: e, elapsed: elapsed, sweep: sweep, hints: hints)
-            else { if first { reset() }; return nil }
+                  let next = update(tracks, frame: frame, before: before, in: e, elapsed: elapsed, sweep: sweep,
+                                    hints: hints, scouted: found)
+            else {
+                if send { lock.lock(); inFlight = false; lock.unlock() }
+                if first { reset() }
+                return nil
+            }
+            if send { scout(frame, in: e, at: time, generation: current) }
             lock.lock()
             store(next, frame: frame, number: now, time: time)
             lock.unlock()
