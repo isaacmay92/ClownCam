@@ -28,4 +28,5 @@ Lock Screen launch, and the level indicator are not built yet.
 - Quality is automatic: the largest photo size, and 4K 30 video (1080p 30 if unsupported or the phone is hot).
   Slo-mo is 1080p 120. Videos are saved as HEVC MP4 and photos as HEIC.
 - Slo-mo saves a high-frame-rate file; check how Photos plays it.
+- Screen light (Front Camera and Dual) turns the screen white at full brightness while capturing.
 - Dual records 1080p at 30 fps, portrait orientation.

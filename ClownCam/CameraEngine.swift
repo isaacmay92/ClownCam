@@ -15,6 +15,7 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var zoomLabels: [CGFloat] = [1]
     @Published var zoom: CGFloat = 1
     @Published var locked = false
+    @Published var lit = false          // the screen is acting as a light
 
     let queue = DispatchQueue(label: "clowncam.camera")
     var onFrame: ((CIImage) -> Void)?
@@ -85,6 +86,7 @@ final class CameraEngine: NSObject, ObservableObject {
     func stop() {
         queue.async {
             if self.wantsRecording { self.endRecording() }
+            self.setLit(false)
             self.session.stopRunning()
         }
     }
@@ -95,6 +97,7 @@ final class CameraEngine: NSObject, ObservableObject {
         var next = settings
         change(&next)
         settings = next
+        UserDefaults.standard.set(next.screenLight, forKey: "screenLight")
         if next.saveLocation {
             location.requestWhenInUseAuthorization()
             location.startUpdatingLocation()
@@ -390,7 +393,12 @@ final class CameraEngine: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.tick(remaining - 1) }
             return
         }
-        queue.async {
+        lit = settings.usesScreenLight
+        let still = settings.mode == .photo || settings.mode == .pano
+        if lit, still { busy = true }
+        // Stills wait for the exposure to settle under the new light. Video starts at once.
+        queue.asyncAfter(deadline: .now() + (lit && still ? 0.7 : 0)) {
+            guard self.session.isRunning else { self.setBusy(false); return }
             switch self.cfg.mode {
             case .photo: self.cfg.night ? self.beginNight() : self.takePhoto()
             case .pano: self.beginPano()
@@ -402,11 +410,11 @@ final class CameraEngine: NSObject, ObservableObject {
     private var currentLocation: CLLocation? { cfg.saveLocation ? location.location : nil }
 
     private func takePhoto() {
-        guard photoOut.connection(with: .video) != nil else { return }
+        guard photoOut.connection(with: .video) != nil else { setBusy(false); return }
         setBusy(true)
         let s = AVCapturePhotoSettings()          // processed output only, never RAW
         if photoOut.supportedFlashModes.contains(.on) {
-            s.flashMode = cfg.flash == .on ? .on : cfg.flash == .off ? .off : .auto
+            s.flashMode = cfg.usesScreenLight ? .off : cfg.flash == .on ? .on : cfg.flash == .off ? .off : .auto
         }
         s.photoQualityPrioritization = .quality
         s.maxPhotoDimensions = photoOut.maxPhotoDimensions   // the most this camera offers
@@ -428,6 +436,7 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func saveStill(_ image: CIImage) {
+        setLit(false)
         let at = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
         guard let data = Library.encode(at, context: context) else {
             setBusy(false); say("Could not encode photo"); return
@@ -449,6 +458,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private func endRecording() {
         wantsRecording = false
         setTorch(false)
+        setLit(false)
         let finished = recorder
         recorder = nil
         DispatchQueue.main.async { self.recording = false; self.busy = true }
@@ -604,7 +614,14 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
-    private func setBusy(_ value: Bool) { DispatchQueue.main.async { self.busy = value } }
+    private func setBusy(_ value: Bool) {
+        DispatchQueue.main.async {
+            self.busy = value
+            if !value, !self.recording { self.lit = false }
+        }
+    }
+
+    private func setLit(_ value: Bool) { DispatchQueue.main.async { self.lit = value } }
 }
 
 // MARK: - Frames

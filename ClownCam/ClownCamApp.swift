@@ -19,6 +19,7 @@ final class PreviewView: MTKView, MTKViewDelegate {
     private var pending = false
     private var imageFrame = CGRect.zero
     var onTap: ((CGPoint, Bool) -> Void)?
+    var surround = CIColor.black
 
     init() {
         super.init(frame: .zero, device: nil)
@@ -54,8 +55,8 @@ final class PreviewView: MTKView, MTKViewDelegate {
         out = out.transformed(by: CGAffineTransform(translationX: (size.width - out.extent.width) / 2 - out.extent.minX,
                                                     y: (size.height - out.extent.height) / 2 - out.extent.minY))
         imageFrame = out.extent
-        let black = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
-        ci.render(out.composited(over: black), to: drawable.texture, commandBuffer: buffer,
+        let back = CIImage(color: surround).cropped(to: CGRect(origin: .zero, size: size))
+        ci.render(out.composited(over: back), to: drawable.texture, commandBuffer: buffer,
                   bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpaceCreateDeviceRGB())
         buffer.present(drawable)
         buffer.commit()
@@ -75,13 +76,14 @@ final class PreviewView: MTKView, MTKViewDelegate {
 
 struct Preview: UIViewRepresentable {
     let engine: CameraEngine
+    let lit: Bool
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         engine.onFrame = { [weak view] in view?.show($0) }
         view.onTap = { [weak engine] in engine?.focus($0, lock: $1) }
         return view
     }
-    func updateUIView(_ uiView: PreviewView, context: Context) {}
+    func updateUIView(_ uiView: PreviewView, context: Context) { uiView.surround = lit ? .white : .black }
 }
 
 struct ContentView: View {
@@ -94,17 +96,34 @@ struct ContentView: View {
     @State private var coverBuiltIn = Cover.current
     @State private var coverError = false
     @State private var pinchStart: CGFloat?
+    @State private var usualBrightness: CGFloat?
 
     private func bind<T>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
         Binding(get: { engine.settings[keyPath: key] },
                 set: { value in engine.update { $0[keyPath: key] = value } })
     }
 
+    /// Full brightness while the screen is the light; the user's own level again afterwards.
+    private func setBrightness(full: Bool) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let screen = scene?.screen else { return }
+        if full {
+            if usualBrightness == nil { usualBrightness = screen.brightness }
+            screen.brightness = 1
+        } else if let level = usualBrightness {
+            screen.brightness = level
+            usualBrightness = nil
+        }
+    }
+
+    /// Controls are black on the white screen light, white otherwise.
+    private var ink: Color { engine.lit ? .black : .white }
+
     var body: some View {
         VStack(spacing: 14) {
             topBar
             ZStack {
-                Preview(engine: engine)
+                Preview(engine: engine, lit: engine.lit)
                     .gesture(MagnificationGesture()
                         .onChanged { value in
                             let start = pinchStart ?? engine.zoom
@@ -121,32 +140,46 @@ struct ContentView: View {
                     zoomBar
                 }.padding(8)
             }
+            // A smaller picture leaves more of the screen to give light.
+            .padding(.horizontal, engine.lit ? 80 : 0)
             modeBar
             bottomBar
         }
-        .background(Color.black.ignoresSafeArea())
-        .foregroundStyle(.white)
+        .background((engine.lit ? Color.white : Color.black).ignoresSafeArea())
+        .foregroundStyle(ink)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showSettings) { settingsSheet }
         // Volume buttons, Camera Control and AirPods presses.
         .onCameraCaptureEvent { event in if event.phase == .ended { engine.shutter() } }
         .onAppear { engine.start() }
+        .onChange(of: engine.lit) { _, lit in setBrightness(full: lit && phase == .active) }
         .onChange(of: phase) { _, new in
+            setBrightness(full: engine.lit && new == .active)
             if new == .active { engine.start() } else if new == .background { engine.stop() }
         }
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text).font(.footnote.bold()).padding(8).background(.black.opacity(0.6), in: Capsule())
+        Text(text).font(.footnote.bold()).foregroundStyle(.white).padding(8).background(.black.opacity(0.6), in: Capsule())
     }
 
     private var topBar: some View {
         HStack {
-            Button {
-                let all = Flash.allCases
-                let next = all[(all.firstIndex(of: engine.settings.flash)! + 1) % all.count]
-                engine.update { $0.flash = next }
-            } label: { Label(engine.settings.flash.rawValue, systemImage: "bolt.fill") }
+            // The screen light replaces the front camera's own flash.
+            if !engine.settings.usesScreenLight || engine.settings.mode == .dual {
+                Button {
+                    let all = Flash.allCases
+                    let next = all[(all.firstIndex(of: engine.settings.flash)! + 1) % all.count]
+                    engine.update { $0.flash = next }
+                } label: { Label(engine.settings.flash.rawValue, systemImage: "bolt.fill") }
+            }
+            if engine.settings.front || engine.settings.mode == .dual {
+                Button { engine.update { $0.screenLight.toggle() } } label: {
+                    Label(engine.settings.screenLight ? "Screen light on" : "Screen light off",
+                          systemImage: engine.settings.screenLight ? "sun.max.fill" : "sun.max")
+                }
+                .foregroundStyle(engine.settings.screenLight && !engine.lit ? .yellow : ink)
+            }
             Spacer()
             Button { showSettings = true } label: { Image(systemName: "slider.horizontal.3") }
         }
@@ -183,7 +216,7 @@ struct ContentView: View {
                 ForEach(Mode.allCases) { m in
                     Button(m.rawValue) { engine.update { $0.mode = m } }
                         .font(.caption.bold())
-                        .foregroundStyle(engine.settings.mode == m ? .yellow : .white)
+                        .foregroundStyle(engine.settings.mode == m ? (engine.lit ? .orange : .yellow) : ink)
                 }
             }.padding(.horizontal)
         }
@@ -197,9 +230,9 @@ struct ContentView: View {
             Spacer()
             Button { engine.shutter() } label: {
                 ZStack {
-                    Circle().stroke(.white, lineWidth: 4).frame(width: 74, height: 74)
+                    Circle().stroke(ink, lineWidth: 4).frame(width: 74, height: 74)
                     RoundedRectangle(cornerRadius: engine.recording ? 6 : 31)
-                        .fill(engine.settings.mode.isMovie ? Color.red : Color.white)
+                        .fill(engine.settings.mode.isMovie ? Color.red : ink)
                         .frame(width: engine.recording ? 32 : 62, height: engine.recording ? 32 : 62)
                 }
             }

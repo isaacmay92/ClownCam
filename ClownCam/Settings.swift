@@ -37,6 +37,9 @@ struct Settings {
     var front = false
     var aspect = Aspect.fourThree
     var flash = Flash.auto
+    /// Lights the subject with the screen while the front camera captures. Remembered between launches.
+    var screenLight = UserDefaults.standard.bool(forKey: "screenLight")
+    var usesScreenLight: Bool { screenLight && (front || mode == .dual) }
     var style = Style.standard
     var actionMode = false         // Beta
     var livePhoto = false          // Beta
